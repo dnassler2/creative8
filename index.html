@@ -34,6 +34,10 @@
       background-color: var(--bg-blueprint);
     }
 
+    body.idle, body.idle * {
+      cursor: none !important;
+    }
+
     canvas#schematic {
       display: block;
       width: 100vw;
@@ -124,7 +128,7 @@
     }
   </style>
 </head>
-<body>
+<body class="blueprint">
   <canvas id="schematic"></canvas>
 
   <div id="hud" aria-label="Schematic Controls">
@@ -142,12 +146,13 @@
     </div>
     <div class="hud-sep"></div>
     <div class="hud-group" id="speed-buttons">
-      <button class="hud-btn active" data-speed="1" title="Normal Speed (S)">1×</button>
+      <button class="hud-btn active" data-speed="1" title="Normal Speed (F)">1×</button>
       <button class="hud-btn" data-speed="2" title="Speed Up +100% (2×)">+100%</button>
       <button class="hud-btn" data-speed="3" title="Speed Up +200% (3×)">+200%</button>
     </div>
     <div class="hud-sep"></div>
-    <button class="hud-btn" id="btn-theme" title="Toggle Paper / Blueprint (D)">PAPER</button>
+    <button class="hud-btn" id="btn-save" title="Save PNG (S)">SAVE</button>
+    <button class="hud-btn" id="btn-theme" title="Toggle Paper / Blueprint (D)">BLUEPRINT</button>
   </div>
 
   <script>
@@ -1013,8 +1018,68 @@
         return pick([
           () => generateSRLatch(false),
           () => generateSRLatch(true),
-          generateGatedDLatch
+          generateGatedDLatch,
+          generateJKFlipFlop
         ])();
+      }
+
+      function generateJKFlipFlop() {
+        const b = new CircuitBuilder(3, 'TIER III · J-K FLIP-FLOP', 'CROSS-COUPLED TOGGLE MEMORY');
+        const gInT = b.addGate('inT', 'NAND', -16, 0, 3);
+        const gInB = b.addGate('inB', 'NAND', -16, 108, 3);
+        const gTop = b.addGate('top', 'NAND', 124, 6, 2, 1);
+        const gBot = b.addGate('bot', 'NAND', 124, 114, 2, 0);
+
+        const inJ = b.addInput('J', 'J', -110, getGateInputPin(gInT, 1).y, 1);
+        const inClk = b.addInput('CLK', 'CLK', -110, 76, 1, true);
+        const inK = b.addInput('K', 'K', -110, getGateInputPin(gInB, 1).y, 1);
+
+        gInT.inputRefs = ['bot', 'J', 'CLK'];
+        gInB.inputRefs = ['CLK', 'K', 'top'];
+        gTop.inputRefs = ['inT', 'bot'];
+        gBot.inputRefs = ['top', 'inB'];
+
+        b.addNet('J', [[inJ, getGateInputPin(gInT, 1)]]);
+        b.addNet('K', [[inK, getGateInputPin(gInB, 1)]]);
+        b.addNet('CLK', [
+          [inClk, { x: -58, y: inClk.y }, { x: -58, y: getGateInputPin(gInT, 2).y }, getGateInputPin(gInT, 2)],
+          [{ x: -58, y: inClk.y }, { x: -58, y: getGateInputPin(gInB, 0).y }, getGateInputPin(gInB, 0)]
+        ], true);
+
+        b.addNet('inT', [[getGateOutputPin(gInT), getGateInputPin(gTop, 0)]]);
+        b.addNet('inB', [[getGateOutputPin(gInB), getGateInputPin(gBot, 1)]]);
+
+        const oTop = getGateOutputPin(gTop);
+        const oBot = getGateOutputPin(gBot);
+        const outX = oTop.x + 88;
+        b.addOutput('Q', 'Q', outX, oTop.y, 'top');
+        b.addOutput('QN', 'Q̄', outX, oBot.y, 'bot');
+
+        const pTop1 = getGateInputPin(gTop, 1);
+        const pBot0 = getGateInputPin(gBot, 0);
+        const pInT0 = getGateInputPin(gInT, 0);
+        const pInB2 = getGateInputPin(gInB, 2);
+
+        b.addNet('top', [
+          [oTop, { x: outX, y: oTop.y }],
+          [{ x: oTop.x + 24, y: oTop.y }, { x: oTop.x + 24, y: 64 }, { x: 96, y: 64 }, { x: 96, y: pBot0.y }, pBot0],
+          [{ x: oTop.x + 24, y: oTop.y }, { x: oTop.x + 24, y: 184 }, { x: -42, y: 184 }, { x: -42, y: pInB2.y }, pInB2]
+        ]);
+        b.addNet('bot', [
+          [oBot, { x: outX, y: oBot.y }],
+          [{ x: oBot.x + 36, y: oBot.y }, { x: oBot.x + 36, y: 98 }, { x: 84, y: 98 }, { x: 84, y: pTop1.y }, pTop1],
+          [{ x: oBot.x + 36, y: oBot.y }, { x: oBot.x + 36, y: -22 }, { x: -42, y: -22 }, { x: -42, y: pInT0.y }, pInT0]
+        ]);
+
+        let tick = 0;
+        b.simInterval = 1300;
+        b.simStep = () => {
+          tick++;
+          b.inputs[1].value = tick % 2;
+          if (tick % 4 === 0) b.inputs[0].value ^= 1;
+          if (tick % 6 === 0) b.inputs[2].value ^= 1;
+        };
+        return b.compile();
       }
 
       // --- TIER 4: Complex Networks ---
@@ -1427,244 +1492,6 @@
         return b.compile();
       }
 
-      // =========================================================================
-      // 6B. Complex Static IC & System Schematics (Periodic Quick Burst)
-      // =========================================================================
-      function generateSystemMicrocomputer() {
-        const b = new CircuitBuilder(4, 'SYSTEM · 8-BIT MICROCOMPUTER', 'CPU + 32K SRAM + ADDRESS DECODER');
-        b.isBurst = true;
-
-        const cpu = b.addIC('cpu', '6502', '8-BIT MPU · U1', -210, -20, 128, 176,
-          ['CLK0', 'IRQ̄', 'RES̄'],
-          ['A[15:0]', 'D[7:0]', 'R/W̄', 'SYNC'],
-          ['VCC'], ['GND']
-        );
-        const dec = b.addIC('dec', '74LS138', '3:8 DECODER · U2', 56, -70, 118, 86,
-          ['A15', 'A14', 'E1̄'],
-          ['Y0̄', 'Y1̄', 'Y2̄']
-        );
-        const sram = b.addIC('sram', '62256', '32K×8 SRAM · U3', 56, 36, 124, 98,
-          ['A[14:0]', 'D[7:0]', 'CS̄', 'WĒ'],
-          ['I/O[7:0]']
-        );
-        const rom = b.addIC('rom', '27C256', '32K EPROM · U4', 56, 152, 124, 88,
-          ['A[14:0]', 'CĒ', 'OĒ'],
-          ['D[7:0]']
-        );
-
-        const gInv = b.addGate('inv', 'NOT', -24, 156, 1);
-        gInv.inputRefs = ['HIGH'];
-
-        // Crystal & power rails
-        b.addElement('XTAL', -264, cpu.pins.left['CLK0'].y, '4.000 MHz', 'H', true);
-        b.addElement('VCC', cpu.pins.top['VCC'].x, cpu.pins.top['VCC'].y - 26, '+5V', 'V', true);
-        b.addElement('GND', cpu.pins.bottom['GND'].x, cpu.pins.bottom['GND'].y + 26, 'GND', 'V', false);
-        b.addElement('CAP', -264, cpu.pins.left['RES̄'].y, '100nF', 'H', false);
-
-        // Nets
-        b.addNet('CLOCK', [
-          [{ x: -246, y: cpu.pins.left['CLK0'].y }, cpu.pins.left['CLK0']],
-          [cpu.pins.top['VCC'], { x: cpu.pins.top['VCC'].x, y: cpu.pins.top['VCC'].y - 26 }]
-        ], true);
-        b.addNet('LOW', [
-          [{ x: -246, y: cpu.pins.left['RES̄'].y }, cpu.pins.left['RES̄']],
-          [cpu.pins.bottom['GND'], { x: cpu.pins.bottom['GND'].x, y: cpu.pins.bottom['GND'].y + 26 }],
-          [cpu.pins.left['IRQ̄'], { x: -246, y: cpu.pins.left['IRQ̄'].y }]
-        ]);
-
-        // Address Bus
-        const pA = cpu.pins.right['A[15:0]'];
-        b.addNet('HIGH', [
-          [pA, { x: -10, y: pA.y }, { x: -10, y: dec.pins.left['A15'].y }, dec.pins.left['A15']],
-          [{ x: -10, y: dec.pins.left['A14'].y }, dec.pins.left['A14']],
-          [{ x: -10, y: pA.y }, { x: -10, y: sram.pins.left['A[14:0]'].y }, sram.pins.left['A[14:0]']],
-          [{ x: -10, y: sram.pins.left['A[14:0]'].y }, { x: -10, y: rom.pins.left['A[14:0]'].y }, rom.pins.left['A[14:0]']]
-        ]);
-        b.addBusTick(-46, pA.y, '16', 'H', true);
-
-        // Data Bus
-        const pD = cpu.pins.right['D[7:0]'];
-        b.addNet('LOW', [
-          [pD, { x: 14, y: pD.y }, { x: 14, y: sram.pins.left['D[7:0]'].y }, sram.pins.left['D[7:0]']],
-          [sram.pins.right['I/O[7:0]'], { x: 224, y: sram.pins.right['I/O[7:0]'].y }],
-          [rom.pins.right['D[7:0]'], { x: 224, y: rom.pins.right['D[7:0]'].y }, { x: 224, y: sram.pins.right['I/O[7:0]'].y }]
-        ]);
-        b.addBusTick(-46, pD.y, '8', 'H', false);
-
-        // Control & Decoder CS lines
-        b.addNet('CLOCK', [
-          [dec.pins.right['Y0̄'], { x: 204, y: dec.pins.right['Y0̄'].y }, { x: 204, y: 24 }, { x: 28, y: 24 }, { x: 28, y: sram.pins.left['CS̄'].y }, sram.pins.left['CS̄']],
-          [dec.pins.right['Y1̄'], { x: 214, y: dec.pins.right['Y1̄'].y }, { x: 214, y: 142 }, { x: 28, y: 142 }, { x: 28, y: rom.pins.left['CĒ'].y }, rom.pins.left['CĒ']]
-        ], true);
-
-        b.addNet('HIGH', [
-          [cpu.pins.right['R/W̄'], { x: 4, y: cpu.pins.right['R/W̄'].y }, { x: 4, y: sram.pins.left['WĒ'].y }, sram.pins.left['WĒ']],
-          [{ x: 4, y: sram.pins.left['WĒ'].y }, { x: 4, y: getGateInputPin(gInv, 0).y }, getGateInputPin(gInv, 0)]
-        ]);
-        b.addNet('inv', [[getGateOutputPin(gInv), rom.pins.left['OĒ']]]);
-
-        b.addOutput('DBUS', 'DATA_BUS', 248, sram.pins.right['I/O[7:0]'].y, 'LOW');
-        b.addNet('LOW', [[{ x: 224, y: sram.pins.right['I/O[7:0]'].y }, { x: 248, y: sram.pins.right['I/O[7:0]'].y }]]);
-
-        b.simStep = null;
-        return b.compile();
-      }
-
-      function generateSystemALU() {
-        const b = new CircuitBuilder(4, 'SYSTEM · 4-BIT ALU PIPELINE', 'DUAL REGISTERS + 74LS181 + CARRY LOOKAHEAD');
-        b.isBurst = true;
-
-        const regA = b.addIC('regA', '74LS173', 'REG A · U1', -224, -40, 126, 84,
-          ['D[3:0]', 'CLK', 'EN̄'],
-          ['Q[3:0]']
-        );
-        const regB = b.addIC('regB', '74LS173', 'REG B · U2', -224, 74, 126, 84,
-          ['D[3:0]', 'CLK', 'EN̄'],
-          ['Q[3:0]']
-        );
-        const alu = b.addIC('alu', '74LS181', '4-BIT ALU · U3', -24, -10, 134, 152,
-          ['A[3:0]', 'B[3:0]', 'S[3:0]', 'M', 'CN'],
-          ['F[3:0]', 'A=B', 'Ḡ', 'P̄', 'CN+4'],
-          ['VCC'], ['GND']
-        );
-        const cla = b.addIC('cla', '74LS182', 'CLA UNIT · U4', 164, 78, 108, 78,
-          ['Ḡ', 'P̄', 'CN'],
-          ['CN+X', 'COUT']
-        );
-        const gFlag = b.addGate('flg', 'AND', 180, -6, 2);
-        gFlag.inputRefs = ['HIGH', 'HIGH'];
-
-        b.addElement('VCC', alu.pins.top['VCC'].x, alu.pins.top['VCC'].y - 24, '+5V', 'V', true);
-        b.addElement('GND', alu.pins.bottom['GND'].x, alu.pins.bottom['GND'].y + 24, 'GND', 'V', false);
-        b.addElement('RES', -272, regA.pins.left['EN̄'].y, '10kΩ', 'H', false);
-
-        const inClk = b.addInput('CLK', 'SYS_CLK', -272, 56, 1, true);
-        b.addNet('CLOCK', [
-          [inClk, { x: -246, y: inClk.y }, { x: -246, y: regA.pins.left['CLK'].y }, regA.pins.left['CLK']],
-          [{ x: -246, y: inClk.y }, { x: -246, y: regB.pins.left['CLK'].y }, regB.pins.left['CLK']],
-          [alu.pins.top['VCC'], { x: alu.pins.top['VCC'].x, y: alu.pins.top['VCC'].y - 24 }]
-        ], true);
-
-        b.addNet('HIGH', [
-          [regA.pins.right['Q[3:0]'], routeZ(regA.pins.right['Q[3:0]'], alu.pins.left['A[3:0]'], -62)[1], routeZ(regA.pins.right['Q[3:0]'], alu.pins.left['A[3:0]'], -62)[2], alu.pins.left['A[3:0]']],
-          [alu.pins.right['A=B'], { x: 142, y: alu.pins.right['A=B'].y }, { x: 142, y: getGateInputPin(gFlag, 0).y }, getGateInputPin(gFlag, 0)],
-          [alu.pins.right['F[3:0]'], { x: 152, y: alu.pins.right['F[3:0]'].y }, { x: 152, y: getGateInputPin(gFlag, 1).y }, getGateInputPin(gFlag, 1)]
-        ]);
-        b.addBusTick(-78, regA.pins.right['Q[3:0]'].y, '4', 'H', true);
-        b.addBusTick(134, alu.pins.right['F[3:0]'].y, '4', 'H', true);
-
-        b.addNet('LOW', [
-          [regB.pins.right['Q[3:0]'], routeZ(regB.pins.right['Q[3:0]'], alu.pins.left['B[3:0]'], -62)[1], routeZ(regB.pins.right['Q[3:0]'], alu.pins.left['B[3:0]'], -62)[2], alu.pins.left['B[3:0]']],
-          [{ x: -256, y: regA.pins.left['EN̄'].y }, regA.pins.left['EN̄']],
-          [alu.pins.bottom['GND'], { x: alu.pins.bottom['GND'].x, y: alu.pins.bottom['GND'].y + 24 }],
-          routeZ(alu.pins.right['Ḡ'], cla.pins.left['Ḡ'], 130),
-          routeZ(alu.pins.right['P̄'], cla.pins.left['P̄'], 142),
-          [alu.pins.right['CN+4'], { x: 138, y: alu.pins.right['CN+4'].y }, { x: 138, y: cla.pins.left['CN'].y }, cla.pins.left['CN']]
-        ]);
-        b.addBusTick(-78, regB.pins.right['Q[3:0]'].y, '4', 'H', false);
-
-        b.addOutput('ZERO', 'ZERO_F', 284, getGateOutputPin(gFlag).y, 'flg');
-        b.addNet('flg', [[getGateOutputPin(gFlag), { x: 284, y: getGateOutputPin(gFlag).y }]]);
-        b.addOutput('COUT', 'C_OUT', 306, cla.pins.right['COUT'].y, 'LOW');
-        b.addNet('LOW', [[cla.pins.right['COUT'], { x: 306, y: cla.pins.right['COUT'].y }]]);
-
-        b.simStep = null;
-        return b.compile();
-      }
-
-      function generateSystemDMA() {
-        const b = new CircuitBuilder(4, 'SYSTEM · DMA & BUS ARBITER', 'DUAL-PORT SRAM CONTROLLER');
-        b.isBurst = true;
-
-        const dma = b.addIC('dma', '8237A', 'DMA CTRL · U1', -210, -30, 118, 128,
-          ['DREQ0', 'CLK', 'HRQ'],
-          ['A[15:0]', 'HLDA', 'MEMW̄', 'IOR̄']
-        );
-        const arb = b.addIC('arb', '74LS74', 'BUS ARBITER · U2', -26, -54, 112, 76,
-          ['HRQ', 'CLK'],
-          ['BGNT', 'WAIT̄']
-        );
-        const mux = b.addIC('mux', '74LS157', 'ADDR MUX · U3', -26, 52, 112, 92,
-          ['A_CPU', 'A_DMA', 'SEL'],
-          ['Y[7:0]']
-        );
-        const mem = b.addIC('mem', '6116', '2K×8 SRAM · U4', 150, 26, 118, 118,
-          ['A[10:0]', 'D[7:0]', 'CS̄', 'WĒ'],
-          ['IO[7:0]'],
-          ['VCC'], ['GND']
-        );
-
-        b.addElement('VCC', mem.pins.top['VCC'].x, mem.pins.top['VCC'].y - 24, '+5V', 'V', true);
-        b.addElement('GND', mem.pins.bottom['GND'].x, mem.pins.bottom['GND'].y + 24, 'GND', 'V', false);
-        b.addElement('CAP', mem.pins.top['VCC'].x + 28, mem.pins.top['VCC'].y - 24, '0.1µF', 'V', false);
-
-        b.addNet('CLOCK', [
-          [dma.pins.right['HLDA'], { x: -56, y: dma.pins.right['HLDA'].y }, { x: -56, y: arb.pins.left['HRQ'].y }, arb.pins.left['HRQ']],
-          [arb.pins.right['BGNT'], { x: 112, y: arb.pins.right['BGNT'].y }, { x: 112, y: 36 }, { x: -48, y: 36 }, { x: -48, y: mux.pins.left['SEL'].y }, mux.pins.left['SEL']],
-          [mem.pins.top['VCC'], { x: mem.pins.top['VCC'].x, y: mem.pins.top['VCC'].y - 24 }]
-        ], true);
-
-        b.addNet('HIGH', [
-          [dma.pins.right['A[15:0]'], { x: -64, y: dma.pins.right['A[15:0]'].y }, { x: -64, y: mux.pins.left['A_DMA'].y }, mux.pins.left['A_DMA']],
-          [mux.pins.right['Y[7:0]'], { x: 118, y: mux.pins.right['Y[7:0]'].y }, { x: 118, y: mem.pins.left['A[10:0]'].y }, mem.pins.left['A[10:0]']]
-        ]);
-        b.addBusTick(108, mux.pins.right['Y[7:0]'].y, '8', 'H', true);
-
-        b.addNet('LOW', [
-          [dma.pins.right['MEMW̄'], { x: 128, y: dma.pins.right['MEMW̄'].y }, { x: 128, y: mem.pins.left['WĒ'].y }, mem.pins.left['WĒ']],
-          [mem.pins.bottom['GND'], { x: mem.pins.bottom['GND'].x, y: mem.pins.bottom['GND'].y + 24 }]
-        ]);
-
-        b.addOutput('IO', 'MEM_IO', 308, mem.pins.right['IO[7:0]'].y, 'HIGH');
-        b.addNet('HIGH', [[mem.pins.right['IO[7:0]'], { x: 308, y: mem.pins.right['IO[7:0]'].y }]]);
-
-        b.simStep = null;
-        return b.compile();
-      }
-
-      function generateSystemUART() {
-        const b = new CircuitBuilder(4, 'SYSTEM · UART & FIFO BUFFER', '16550 SERIAL + 74HC595 + XTAL');
-        b.isBurst = true;
-
-        const uart = b.addIC('uart', '16550', 'UART · U1', -180, -24, 120, 146,
-          ['D[7:0]', 'XTAL1', 'CS̄', 'RD̄'],
-          ['TXD', 'RXD', 'IRQ̄', 'BAUD']
-        );
-        const fifo = b.addIC('fifo', '74HC595', '8-BIT SIPO · U2', 12, -24, 114, 110,
-          ['SER', 'SRCLK', 'RCLK'],
-          ['Q[7:0]', 'QH\'']
-        );
-        const gIrq = b.addGate('irq', 'NOT', 14, 114, 1);
-        gIrq.inputRefs = ['LOW'];
-
-        b.addElement('XTAL', -236, uart.pins.left['XTAL1'].y, '1.843MHz', 'H', true);
-        b.addElement('CAP', -236, uart.pins.left['XTAL1'].y + 32, '22pF', 'V', false);
-        b.addElement('GND', -236, uart.pins.left['XTAL1'].y + 62, 'GND', 'V', false);
-
-        b.addNet('CLOCK', [
-          [{ x: -218, y: uart.pins.left['XTAL1'].y }, uart.pins.left['XTAL1']],
-          [uart.pins.right['BAUD'], { x: -24, y: uart.pins.right['BAUD'].y }, { x: -24, y: fifo.pins.left['SRCLK'].y }, fifo.pins.left['SRCLK']],
-          [{ x: -24, y: fifo.pins.left['SRCLK'].y }, { x: -24, y: fifo.pins.left['RCLK'].y }, fifo.pins.left['RCLK']]
-        ], true);
-
-        b.addNet('HIGH', [
-          [uart.pins.right['TXD'], { x: -34, y: uart.pins.right['TXD'].y }, { x: -34, y: fifo.pins.left['SER'].y }, fifo.pins.left['SER']],
-          [fifo.pins.right['Q[7:0]'], { x: 184, y: fifo.pins.right['Q[7:0]'].y }]
-        ]);
-        b.addBusTick(156, fifo.pins.right['Q[7:0]'].y, '8', 'H', true);
-
-        b.addNet('LOW', [
-          [uart.pins.right['IRQ̄'], { x: -16, y: uart.pins.right['IRQ̄'].y }, { x: -16, y: getGateInputPin(gIrq, 0).y }, getGateInputPin(gIrq, 0)]
-        ]);
-        b.addNet('irq', [[getGateOutputPin(gIrq), { x: 184, y: getGateOutputPin(gIrq).y }]]);
-
-        b.addOutput('PAR', 'PAR_OUT', 184, fifo.pins.right['Q[7:0]'].y, 'HIGH');
-        b.addOutput('INT', 'INT_REQ', 184, getGateOutputPin(gIrq).y, 'irq');
-
-        b.simStep = null;
-        return b.compile();
-      }
-
       function createGlobalWaveform() {
         const makePattern = (len, bias = 0.5) => Array.from({ length: len }, () => (Math.random() < bias ? 1 : 0));
         return {
@@ -1679,18 +1506,77 @@
         };
       }
 
+      function generateDRAM2x2Array() {
+        const b = new CircuitBuilder(4, 'TIER IV · 2×2 DRAM 1T1C MATRIX', 'WORD-LINE ACCESS + STORAGE CAPACITORS');
+
+        const inWL0 = b.addInput('WL0', 'WL0', -170, 12, 1, true);
+        const inWL1 = b.addInput('WL1', 'WL1', -170, 136, 0, true);
+        const inBL0 = b.addInput('BL0', 'BL0', 10, -44, 1, false, 'top');
+        const inBL1 = b.addInput('BL1', 'BL1', 166, -44, 0, false, 'top');
+
+        const cols = [10, 166];
+        const rows = [0, 124];
+        const cells = [
+          { id: 'c00', wl: 'WL0', bl: 'BL0', x: cols[0], y: rows[0], lbl: '1T1C 0,0', active: true },
+          { id: 'c10', wl: 'WL0', bl: 'BL1', x: cols[1], y: rows[0], lbl: '1T1C 1,0', active: false },
+          { id: 'c01', wl: 'WL1', bl: 'BL0', x: cols[0], y: rows[1], lbl: '1T1C 0,1', active: false },
+          { id: 'c11', wl: 'WL1', bl: 'BL1', x: cols[1], y: rows[1], lbl: '1T1C 1,1', active: false }
+        ];
+
+        const wl0Polys = [[inWL0, { x: cols[1] - 22, y: inWL0.y }]];
+        const wl1Polys = [[inWL1, { x: cols[1] - 22, y: inWL1.y }]];
+        const bl0Polys = [[inBL0, { x: inBL0.x, y: rows[1] + 34 }]];
+        const bl1Polys = [[inBL1, { x: inBL1.x, y: rows[1] + 34 }]];
+
+        for (const c of cells) {
+          const g = b.addGate(c.id, 'AND', c.x, c.y, 2);
+          g.inputRefs = [c.wl, c.bl];
+          b.addBox(c.x - 16, c.y - 14, 114, 72, c.lbl);
+
+          const p0 = getGateInputPin(g, 0);
+          const p1 = getGateInputPin(g, 1);
+          const o = getGateOutputPin(g);
+
+          if (c.wl === 'WL0') wl0Polys.push([{ x: c.x - 22, y: inWL0.y }, { x: c.x - 22, y: p0.y }, p0]);
+          else wl1Polys.push([{ x: c.x - 22, y: inWL1.y }, { x: c.x - 22, y: p0.y }, p0]);
+
+          if (c.bl === 'BL0') bl0Polys.push([{ x: inBL0.x, y: p1.y }, p1]);
+          else bl1Polys.push([{ x: inBL1.x, y: p1.y }, p1]);
+
+          // Storage capacitor + GND per 1T1C cell
+          b.addElement('CAP', o.x + 14, o.y, '35fF', 'H', c.active);
+          b.addElement('GND', o.x + 26, o.y + 22, '', 'V', false);
+          b.addNet(c.id, [[o, { x: o.x + 2, y: o.y }]]);
+          b.addNet('LOW', [[{ x: o.x + 26, y: o.y }, { x: o.x + 26, y: o.y + 22 }]]);
+        }
+
+        b.addNet('WL0', wl0Polys, true);
+        b.addNet('WL1', wl1Polys, true);
+        b.addNet('BL0', bl0Polys);
+        b.addNet('BL1', bl1Polys);
+
+        b.simStep = null;
+        return b.compile();
+      }
+
       function generateBurstCircuit() {
         const pool = [
-          generateSystemMicrocomputer,
-          generateSystemALU,
-          generateSystemDMA,
-          generateSystemUART
+          generateRippleCarryChain,
+          generateShiftRegister,
+          generateParityTree,
+          generate6TSRAM,
+          generateSRAMArray2x2,
+          generateDRAMBank,
+          generateDRAM2x2Array,
+          generateParallelRegister4Bit
         ];
         let next = pick(pool)();
         for (let attempt = 0; attempt < 5 && next.title === lastTitle; attempt++) {
           next = pick(pool)();
         }
         lastTitle = next.title;
+        next.isBurst = true;
+        next.simStep = null;
         return next;
       }
 
@@ -1702,6 +1588,7 @@
           generate6TSRAM,
           generateSRAMArray2x2,
           generateDRAMBank,
+          generateDRAM2x2Array,
           generateParallelRegister4Bit
         ])();
       }
@@ -1823,7 +1710,7 @@
       // =========================================================================
       // 9. App State, Simulation Loop & Rendering
       // =========================================================================
-      let currentTheme = 'paper';
+      let currentTheme = 'blueprint';
       let tierLock = 0; // 0 = cycle all, 1..4 = locked
       let isPaused = false;
       let speedMultiplier = 1; // 1 = 1x, 2 = +100%, 3 = +200%
@@ -2553,6 +2440,7 @@
       const hud = document.getElementById('hud');
       const btnPause = document.getElementById('btn-pause');
       const btnNext = document.getElementById('btn-next');
+      const btnSave = document.getElementById('btn-save');
       const btnTheme = document.getElementById('btn-theme');
       const tierButtons = document.querySelectorAll('#tier-buttons .hud-btn');
       const speedButtons = document.querySelectorAll('#speed-buttons .hud-btn');
@@ -2560,19 +2448,29 @@
       let hudTimer = null;
       let hudHovered = false;
 
-      function showHud() {
-        hud.classList.add('visible');
+      function armIdleTimer() {
         clearTimeout(hudTimer);
         if (!hudHovered) {
           hudTimer = setTimeout(() => {
-            if (!hudHovered) hud.classList.remove('visible');
-          }, 2400);
+            if (!hudHovered) {
+              hud.classList.remove('visible');
+              document.body.classList.add('idle');
+            }
+          }, 2000);
         }
       }
 
+      function showHud() {
+        document.body.classList.remove('idle');
+        hud.classList.add('visible');
+        armIdleTimer();
+      }
+
       window.addEventListener('mousemove', showHud);
+      window.addEventListener('mousedown', showHud);
       hud.addEventListener('mouseenter', () => {
         hudHovered = true;
+        document.body.classList.remove('idle');
         clearTimeout(hudTimer);
         hud.classList.add('visible');
       });
@@ -2580,6 +2478,7 @@
         hudHovered = false;
         showHud();
       });
+      armIdleTimer();
 
       function updateHudState() {
         btnPause.classList.toggle('active', isPaused);
@@ -2615,8 +2514,20 @@
         triggerNextCircuit();
       }
 
+      function saveScreenshot() {
+        const slug = (circuit.title || 'schematic')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '');
+        const link = document.createElement('a');
+        link.download = `${slug}.png`;
+        link.href = canvas.toDataURL('image/png');
+        link.click();
+      }
+
       btnPause.addEventListener('click', togglePause);
       btnNext.addEventListener('click', triggerNextCircuit);
+      btnSave.addEventListener('click', saveScreenshot);
       btnTheme.addEventListener('click', toggleTheme);
       tierButtons.forEach(btn => {
         btn.addEventListener('click', () => setTierLock(Number(btn.dataset.tier)));
@@ -2635,6 +2546,9 @@
         } else if (e.key === 'd' || e.key === 'D') {
           toggleTheme();
         } else if (e.key === 's' || e.key === 'S') {
+          e.preventDefault();
+          saveScreenshot();
+        } else if (e.key === 'f' || e.key === 'F') {
           setSpeed(speedMultiplier === 1 ? 2 : speedMultiplier === 2 ? 3 : 1);
         } else if (e.key >= '1' && e.key <= '4') {
           setTierLock(Number(e.key));
